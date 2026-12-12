@@ -35,6 +35,47 @@ function isOpenPalm(p) {
   return fingersOut && thumbOut;
 }
 
+// True if the hand is a closed fist in this single frame.
+function isFist(p) {
+  const wrist = p[0];
+  // Every finger curled: its tip has folded back so it's closer to the
+  // wrist than its own middle joint is.
+  const fingers = [[8, 6], [12, 10], [16, 14], [20, 18]];
+  const fingersCurled = fingers.every(
+    ([tip, joint]) => dist(wrist, p[tip]) < dist(wrist, p[joint])
+  );
+  // Thumb tucked in, not sticking out (so a thumbs-up doesn't count)
+  const thumbIn = dist(p[4], p[17]) < dist(p[2], p[17]) * 1.2;
+  return fingersCurled && thumbIn;
+}
+
+// Makes a true/false that only flips after GESTURE_FRAMES frames in a row
+// agree, so one wobbly frame can't switch it on or off.
+function makeSteadyFlag() {
+  let onStreak = 0; // frames in a row the pose was seen
+  let offStreak = 0; // frames in a row it wasn't
+  const flag = {
+    value: false,
+    feed(seenThisFrame) {
+      if (seenThisFrame) {
+        onStreak++;
+        offStreak = 0;
+      } else {
+        offStreak++;
+        onStreak = 0;
+      }
+      if (onStreak >= GESTURE_FRAMES) flag.value = true;
+      if (offStreak >= GESTURE_FRAMES) flag.value = false;
+    },
+    reset() {
+      flag.value = false;
+      onStreak = 0;
+      offStreak = 0;
+    }
+  };
+  return flag;
+}
+
 export async function createHandTracker(video) {
   const vision = await FilesetResolver.forVisionTasks(WASM_PATH);
   const landmarker = await HandLandmarker.createFromOptions(vision, {
@@ -45,12 +86,12 @@ export async function createHandTracker(video) {
 
   // What the rest of the app reads. x and y go from 0 to 1:
   // x = 0 is the left of the screen, y = 0 is the top.
-  // openPalm becomes true only after the open hand has been steady a moment.
-  const hand = { visible: false, x: 0.5, y: 0.5, landmarks: null, openPalm: false };
+  // openPalm / fist become true only after the pose has been steady a moment.
+  const hand = { visible: false, x: 0.5, y: 0.5, landmarks: null, openPalm: false, fist: false };
   let lastVideoTime = -1;
   let lastSeen = -Infinity;
-  let openStreak = 0; // frames in a row the palm looked open
-  let closedStreak = 0; // frames in a row it didn't
+  const openFlag = makeSteadyFlag();
+  const fistFlag = makeSteadyFlag();
 
   function update() {
     // Only run detection when the webcam has a new frame
@@ -68,24 +109,18 @@ export async function createHandTracker(video) {
       hand.landmarks = points;
       lastSeen = now;
 
-      // Count steady frames both ways, so one wobbly frame can't flip it
-      if (isOpenPalm(points)) {
-        openStreak++;
-        closedStreak = 0;
-      } else {
-        closedStreak++;
-        openStreak = 0;
-      }
-      if (openStreak >= GESTURE_FRAMES) hand.openPalm = true;
-      if (closedStreak >= GESTURE_FRAMES) hand.openPalm = false;
+      // Check this frame's pose; the flags only flip once it's been steady
+      openFlag.feed(isOpenPalm(points));
+      fistFlag.feed(isFist(points));
     }
     hand.visible = now - lastSeen < LOST_GRACE_MS;
     if (!hand.visible) {
       hand.landmarks = null;
-      hand.openPalm = false;
-      openStreak = 0;
-      closedStreak = 0;
+      openFlag.reset();
+      fistFlag.reset();
     }
+    hand.openPalm = openFlag.value;
+    hand.fist = fistFlag.value;
     return hand;
   }
 

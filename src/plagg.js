@@ -485,6 +485,14 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
     bounceStart = lastTime; // start now (lastTime = the latest frame's time)
   }
 
+  // Surprised jump, started from outside by calling surprised()
+  const SURPRISE_TIME = 0.9; // seconds
+  let surpriseStart = -10;
+
+  function surprised() {
+    surpriseStart = lastTime;
+  }
+
   function update(time) {
     const dt = Math.min(time - lastTime, 0.1); // seconds since last frame
     lastTime = time;
@@ -501,7 +509,18 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
     look.x += (lookGoal.x - look.x) * ease;
     look.y += (lookGoal.y - look.y) * ease;
     head.rotation.y = look.x;
-    head.rotation.x = look.y;
+
+    // Surprised reaction: "jump" is one quick hop at the start; "startle"
+    // snaps to 1 almost instantly, holds, then eases back to 0 (normal).
+    const surpriseT = (time - surpriseStart) / SURPRISE_TIME;
+    const surprising = surpriseT >= 0 && surpriseT <= 1;
+    const jumpT = surpriseT / 0.45;
+    const jump = surprising && jumpT <= 1 ? Math.sin(jumpT * Math.PI) : 0;
+    const startle = surprising
+      ? Math.sin(Math.min(surpriseT / 0.12, 1) * Math.PI * 0.5) * (1 - THREE.MathUtils.smoothstep(surpriseT, 0.45, 1))
+      : 0;
+
+    head.rotation.x = look.y - startle * 0.3; // head jerks up and back
 
     // Now and then, a curious tilt to one side
     if (time > nextTilt) {
@@ -519,30 +538,33 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
     }
     const blinkT = (time - nextBlink) / 0.16;
     const squash = blinkT >= 0 && blinkT <= 1 ? 1 - Math.sin(blinkT * Math.PI) * 0.92 : 1;
-    eyes.forEach((eye) => (eye.scale.y = squash));
+    eyes.forEach((eye) => (eye.scale.y = squash * (1 + startle * 0.15))); // eyes widen when startled
 
     // Happy bounce: two hops (the second one smaller) with a little wiggle
     const bounceT = (time - bounceStart) / BOUNCE_TIME;
     const bouncing = bounceT >= 0 && bounceT <= 1;
     const hop = bouncing ? Math.abs(Math.sin(bounceT * Math.PI * 2)) * (1 - bounceT * 0.5) : 0; // 0 = down, 1 = top
     const cheer = bouncing ? Math.sin(bounceT * Math.PI) : 0; // rises then falls over the bounce
-    root.position.y = hop * 0.35;
+    root.position.y = hop * 0.35 + jump * 0.3; // bounce and surprise jump add together
     root.rotation.z = bouncing ? Math.sin(bounceT * Math.PI * 4) * 0.08 : 0;
-    const earPerk = cheer * 0.2; // ears stand up a bit
+    root.rotation.x = -startle * 0.15; // leans back in shock
+    const earPerk = cheer * 0.2 + startle * 0.35; // ears stand up (way up when startled)
 
     // Legs: gentle floaty paddle (left and right take turns); during a
-    // bounce they tuck up and spread a little at the top of each hop
+    // bounce they tuck up and spread a little at the top of each hop.
+    // When startled they stop paddling and stiffen out a little.
     hips.forEach((hip) => {
       const side = hip.userData.side;
       const paddle = Math.sin(time * 2.4 + (side > 0 ? Math.PI : 0)) * 0.12;
-      hip.rotation.x = paddle - hop * 0.6;
-      hip.rotation.z = side * hop * 0.2;
+      hip.rotation.x = paddle * (1 - startle) - hop * 0.6;
+      hip.rotation.z = side * (hop * 0.2 + startle * 0.15);
     });
 
-    // Arms: a small sway, and they lift up in a cheer during the bounce
+    // Arms: a small sway, they lift up in a cheer during the bounce,
+    // and fling out when startled
     shoulders.forEach((shoulder) => {
       const side = shoulder.userData.side;
-      shoulder.rotation.z = side * (Math.sin(time * 1.8 + side) * 0.06 + cheer * 0.7);
+      shoulder.rotation.z = side * (Math.sin(time * 1.8 + side) * 0.06 + cheer * 0.7 + startle * 0.5);
     });
 
     // Belly gently "breathes"
@@ -574,5 +596,5 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
 
   update(0);
 
-  return { group: root, update, bounce };
+  return { group: root, update, bounce, surprised };
 }

@@ -46,6 +46,7 @@ const handDot = document.querySelector('#hand-dot');
 let handTracker = null;
 let handWasVisible = false;
 let palmWasOpen = false;
+let wasFist = false;
 
 createHandTracker(video)
   .then((tracker) => {
@@ -89,7 +90,18 @@ function updateHand() {
     if (hand.openPalm) {
       plagg.bounce();
       status.textContent = 'OPEN PALM! 🖐️';
-    } else if (hand.visible) {
+    } else if (hand.visible && !hand.fist) {
+      status.textContent = 'HAND DETECTED 👀';
+    }
+  }
+
+  // Fist just appeared → one surprised jump. Same idea: only on the change.
+  if (hand.fist !== wasFist) {
+    wasFist = hand.fist;
+    if (hand.fist) {
+      plagg.surprised();
+      status.textContent = 'FIST! 😲';
+    } else if (hand.visible && !hand.openPalm) {
       status.textContent = 'HAND DETECTED 👀';
     }
   }
