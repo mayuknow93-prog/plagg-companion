@@ -49,6 +49,102 @@ function isFist(p) {
   return fingersCurled && thumbIn;
 }
 
+// --- Wave detection ---
+// A "swing" = the palm moves at least WAVE_MIN_DIST one way, then turns
+// back. A wave = WAVE_SWINGS turn-backs within WAVE_WINDOW_MS
+// (e.g. right → left → right). Distances are fractions of the camera width.
+const WAVE_MIN_DIST = 0.06; // how far each swing must travel (ignores jitter)
+const WAVE_SWINGS = 2; // turn-backs needed
+const WAVE_WINDOW_MS = 1200; // ...all within this time (slow drifting won't count)
+const WAVE_END_MS = 800; // a wave is "over" once no swing happens for this long
+const WAVE_COOLDOWN_MS = 1500; // shortest gap between two recognised waves
+const WAVE_MAX_UPDOWN = 0.5; // a swing's up/down movement must be under half its sideways distance
+
+function makeWaveDetector() {
+  let anchorMin = null; // leftmost / rightmost the hand went before the
+  let anchorMax = null; //   first clear move (when we start watching)
+  let dir = 0; // current direction: +1 right, -1 left, 0 not moving yet
+  let extremeX = 0; // farthest point reached in the current direction
+  let lastPeakX = 0; // where the previous swing turned around
+  // Lowest/highest hand height from the previous turning point up to the
+  // current farthest point (swingY), and since that farthest point (afterY).
+  // Used to spot up/down or circling movement.
+  let swingY = { min: 0, max: 0 };
+  let afterY = { min: 0, max: 0 };
+  let swings = []; // times of recent turn-backs
+  let lastSwing = -Infinity;
+  let lastWave = -Infinity;
+  let waving = false; // true while a recognised wave is still going on
+
+  return {
+    // Give it the palm's x and y each frame; returns true once when a wave is recognised
+    feed(x, y, now) {
+      if (dir === 0) {
+        // Wait for the first clear move in either direction
+        if (anchorMin === null) anchorMin = anchorMax = x;
+        anchorMin = Math.min(anchorMin, x);
+        anchorMax = Math.max(anchorMax, x);
+        if (x - anchorMin >= WAVE_MIN_DIST || anchorMax - x >= WAVE_MIN_DIST) {
+          dir = x - anchorMin >= WAVE_MIN_DIST ? 1 : -1;
+          lastPeakX = dir > 0 ? anchorMin : anchorMax;
+          extremeX = x;
+          swingY = { min: y, max: y };
+          afterY = { min: y, max: y };
+        }
+        return false;
+      }
+
+      if ((x - extremeX) * dir > 0) {
+        // Still going the same way: remember how far it got, and count
+        // the heights since the last farthest point as part of this swing
+        extremeX = x;
+        swingY.min = Math.min(swingY.min, afterY.min, y);
+        swingY.max = Math.max(swingY.max, afterY.max, y);
+        afterY = { min: y, max: y };
+      } else {
+        afterY.min = Math.min(afterY.min, y);
+        afterY.max = Math.max(afterY.max, y);
+      }
+
+      if ((extremeX - x) * dir >= WAVE_MIN_DIST) {
+        // Turned back far enough. It only counts as a swing if the hand
+        // moved mostly sideways, not up/down (a wave, not just moving
+        // your hand around)
+        const sideways = Math.abs(extremeX - lastPeakX);
+        const upDown = swingY.max - swingY.min;
+        lastPeakX = extremeX;
+        dir = -dir;
+        extremeX = x;
+        swingY = afterY; // the bit after the turn starts the next swing
+        afterY = { min: y, max: y };
+        if (upDown < sideways * WAVE_MAX_UPDOWN) {
+          lastSwing = now;
+          // While a wave is already going, swings just keep it "alive";
+          // they don't pile up toward a second wave
+          if (!waving) swings.push(now);
+        }
+      }
+
+      swings = swings.filter((t) => now - t < WAVE_WINDOW_MS); // forget old swings
+      if (waving && now - lastSwing > WAVE_END_MS) waving = false; // hand stopped waving
+
+      if (!waving && swings.length >= WAVE_SWINGS && now - lastWave > WAVE_COOLDOWN_MS) {
+        waving = true;
+        lastWave = now;
+        swings = [];
+        return true;
+      }
+      return false;
+    },
+    reset() {
+      anchorMin = anchorMax = null;
+      dir = 0;
+      swings = [];
+      waving = false;
+    }
+  };
+}
+
 // Makes a true/false that only flips after GESTURE_FRAMES frames in a row
 // agree, so one wobbly frame can't switch it on or off.
 function makeSteadyFlag() {
@@ -87,11 +183,13 @@ export async function createHandTracker(video) {
   // What the rest of the app reads. x and y go from 0 to 1:
   // x = 0 is the left of the screen, y = 0 is the top.
   // openPalm / fist become true only after the pose has been steady a moment.
-  const hand = { visible: false, x: 0.5, y: 0.5, landmarks: null, openPalm: false, fist: false };
+  // waveCount goes up by 1 each time a wave is recognised.
+  const hand = { visible: false, x: 0.5, y: 0.5, landmarks: null, openPalm: false, fist: false, waveCount: 0 };
   let lastVideoTime = -1;
   let lastSeen = -Infinity;
   const openFlag = makeSteadyFlag();
   const fistFlag = makeSteadyFlag();
+  const waveDetector = makeWaveDetector();
 
   function update() {
     // Only run detection when the webcam has a new frame
@@ -112,12 +210,14 @@ export async function createHandTracker(video) {
       // Check this frame's pose; the flags only flip once it's been steady
       openFlag.feed(isOpenPalm(points));
       fistFlag.feed(isFist(points));
+      if (waveDetector.feed(hand.x, hand.y, now)) hand.waveCount++;
     }
     hand.visible = now - lastSeen < LOST_GRACE_MS;
     if (!hand.visible) {
       hand.landmarks = null;
       openFlag.reset();
       fistFlag.reset();
+      waveDetector.reset();
     }
     hand.openPalm = openFlag.value;
     hand.fist = fistFlag.value;

@@ -47,6 +47,7 @@ let handTracker = null;
 let handWasVisible = false;
 let palmWasOpen = false;
 let wasFist = false;
+let lastWaveCount = 0;
 
 createHandTracker(video)
   .then((tracker) => {
@@ -103,6 +104,23 @@ function updateHand() {
       status.textContent = 'FIST! 😲';
     } else if (hand.visible && !hand.openPalm) {
       status.textContent = 'HAND DETECTED 👀';
+    }
+  }
+
+  // A new wave was recognised (the counter went up) → Plagg grooms his paw.
+  // We tell him where your hand is compared to him, so he can look at it.
+  // groom() says false if he's busy with another reaction, and then we skip it.
+  if (hand.waveCount !== lastWaveCount) {
+    lastWaveCount = hand.waveCount;
+    const handSpot = handToWorld(hand);
+    if (plagg.groom(handSpot.x - plaggSpot.x, handSpot.y - plaggSpot.y)) {
+      status.textContent = 'WAVE! 👋';
+      // Put the normal message back after a moment (if nothing else changed it)
+      setTimeout(() => {
+        if (status.textContent === 'WAVE! 👋') {
+          status.textContent = handWasVisible ? 'HAND DETECTED 👀' : 'SHOW ME YOUR HAND ✋';
+        }
+      }, 2500);
     }
   }
 

@@ -25,6 +25,12 @@ function headPoint(x, y, z, lift = 1) {
   return headShape(new THREE.Vector3(x, y, z).normalize()).multiplyScalar(lift);
 }
 
+// A strength from 0 to 1 over time t: fades in smoothly between a and b,
+// stays at 1, then fades out smoothly between c and d. Used for animation steps.
+function fadeInOut(t, a, b, c, d) {
+  return THREE.MathUtils.smoothstep(t, a, b) * (1 - THREE.MathUtils.smoothstep(t, c, d));
+}
+
 function surfaceNormal(c, t1, t2) {
   const h = 0.01;
   const p = headShape(c);
@@ -338,6 +344,17 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
   const mouthTexture = canvasTexture(256, 128, drawMouth);
   head.add(makeFaceDecal(mouthTexture, new THREE.Vector3(0, -0.53, 0.86), 0.42, 0.21));
 
+  // Tiny tongue at the bottom of the mouth: hidden, only pokes out while
+  // he licks his paw (same red as the tongue drawn in the mouth)
+  const tongue = new THREE.Mesh(
+    new THREE.SphereGeometry(1, 16, 10),
+    new THREE.MeshStandardMaterial({ color: 0xd9344e, roughness: 0.5 })
+  );
+  tongue.position.copy(headPoint(0, -0.6, 0.83, 1.0));
+  tongue.lookAt(tongue.position.clone().multiplyScalar(2)); // its z axis points out of the face
+  tongue.visible = false;
+  head.add(tongue);
+
   // Whiskers: one long drooping whisker per cheek
   const whiskers = [-1, 1].map((side) => {
     const w = makeStrand(
@@ -404,6 +421,13 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
     arm.position.set(side * 0.15, -0.64, 0.07).sub(shoulder.position);
     arm.rotation.set(-0.7, 0, side * 0.8);
     shoulder.add(arm);
+
+    // For grooming: where the shoulder normally is, where it slides to
+    // (up and forward, just under his chin), and which way the paw end
+    // of the arm points at rest
+    shoulder.userData.restPos = shoulder.position.clone();
+    shoulder.userData.groomPos = new THREE.Vector3(side * 0.13, -0.55, 0.36);
+    shoulder.userData.restPaw = new THREE.Vector3(0, -1, 0).applyEuler(arm.rotation);
 
     const hip = new THREE.Group();
     hip.position.set(side * 0.09, -0.76, 0.07);
@@ -482,6 +506,7 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
   let bounceStart = -10;
 
   function bounce() {
+    if (isPlaying(groomStart, GROOM_TIME)) return; // don't interrupt grooming
     bounceStart = lastTime; // start now (lastTime = the latest frame's time)
   }
 
@@ -490,7 +515,46 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
   let surpriseStart = -10;
 
   function surprised() {
+    if (isPlaying(groomStart, GROOM_TIME)) return; // don't interrupt grooming
     surpriseStart = lastTime;
+  }
+
+  // Cat-like grooming (for a wave), started from outside by calling groom().
+  // It's a little story; the numbers are seconds since it started:
+  //   0.0 – 1.2  notices you: looks toward your hand
+  //   0.4 – 3.6  curious head tilt
+  //   0.9 – 3.5  one paw comes up to his mouth, then back down
+  //   1.4 – 3.0  licks the paw (head dips, tongue pokes out)
+  //   3.2 – 4.1  a sly little look back at you
+  const GROOM_TIME = 4.1; // seconds
+  let groomStart = -10;
+  let groomSide = 1; // which paw he licks: -1 or 1
+  const groomLook = { x: 0, y: 0 }; // head angles that point at your hand
+  const groomTurn = new THREE.Quaternion(); // turns the arm to point at his mouth
+  const noTurn = new THREE.Quaternion();
+  const stepTurn = new THREE.Quaternion();
+
+  // True while a reaction that started at `start` and lasts `length` is still going
+  function isPlaying(start, length) {
+    const t = (lastTime - start) / length;
+    return t >= 0 && t <= 1;
+  }
+
+  // handDX / handDY: where your hand is compared to Plagg (scene units).
+  // Returns false (and does nothing) if another reaction is still playing.
+  function groom(handDX = 0, handDY = 0) {
+    if (isPlaying(bounceStart, BOUNCE_TIME) || isPlaying(surpriseStart, SURPRISE_TIME) || isPlaying(groomStart, GROOM_TIME)) {
+      return false;
+    }
+    groomStart = lastTime;
+    groomSide = Math.random() < 0.5 ? -1 : 1;
+    groomLook.x = THREE.MathUtils.clamp(handDX * 0.5, -0.6, 0.6); // turn left / right
+    groomLook.y = THREE.MathUtils.clamp(-handDY * 0.4, -0.15, 0.4); // hand below → look down
+    // Work out the turn that makes this arm point up toward his mouth
+    const shoulder = shoulders.find((s) => s.userData.side === groomSide);
+    const towardMouth = new THREE.Vector3(-0.13 * groomSide, 0.68, 0.72).normalize();
+    groomTurn.setFromUnitVectors(shoulder.userData.restPaw, towardMouth);
+    return true;
   }
 
   function update(time) {
@@ -522,6 +586,27 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
 
     head.rotation.x = look.y - startle * 0.3; // head jerks up and back
 
+    // Grooming: each step has a strength from 0 to 1 that fades in
+    // smoothly, holds, then fades out (see fadeInOut below)
+    const groomT = time - groomStart; // seconds since grooming started
+    const groomStep = (a, b, c, d) => (groomT >= 0 && groomT <= GROOM_TIME ? fadeInOut(groomT, a, b, c, d) : 0);
+    const notice = groomStep(0, 0.35, 0.8, 1.2); // looks at your hand
+    const curious = groomStep(0.4, 0.9, 3.1, 3.6); // head tilt
+    const reach = groomStep(0.9, 1.5, 2.9, 3.5); // paw up to mouth
+    const licking = groomStep(1.4, 1.6, 2.8, 3.0); // licking time
+    const sly = groomStep(3.2, 3.45, 3.75, 4.1); // sly look back at you
+    const lick = licking * Math.max(0, Math.sin(groomT * Math.PI * 2 * 3)); // 3 little licks per second
+
+    // Head: look at your hand, then turn toward the paw and dip with
+    // every lick, and finally look straight at you
+    const lookAtHand = THREE.MathUtils.lerp(look.x, groomLook.x, notice);
+    head.rotation.y = THREE.MathUtils.lerp(lookAtHand, 0, sly) + groomSide * 0.25 * reach;
+    head.rotation.x += groomLook.y * notice + reach * 0.2 + lick * 0.1;
+
+    // Tongue pokes out a little with each lick
+    tongue.visible = lick > 0.02;
+    tongue.scale.set(0.04, 0.022, 0.015 + lick * 0.05);
+
     // Now and then, a curious tilt to one side
     if (time > nextTilt) {
       tiltStart = time;
@@ -530,7 +615,8 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
     }
     const tiltT = (time - tiltStart) / 1.4;
     const tilt = tiltT >= 0 && tiltT <= 1 ? Math.sin(tiltT * Math.PI) * 0.28 * tiltSide : 0;
-    head.rotation.z = Math.sin(time * 0.8) * 0.04 + tilt;
+    // Grooming adds a curious tilt toward the paw, then a cheeky tilt the other way
+    head.rotation.z = Math.sin(time * 0.8) * 0.04 + tilt - groomSide * 0.25 * curious + groomSide * 0.12 * sly;
 
     // Blink
     if (time > nextBlink + 0.16) {
@@ -538,7 +624,9 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
     }
     const blinkT = (time - nextBlink) / 0.16;
     const squash = blinkT >= 0 && blinkT <= 1 ? 1 - Math.sin(blinkT * Math.PI) * 0.92 : 1;
-    eyes.forEach((eye) => (eye.scale.y = squash * (1 + startle * 0.15))); // eyes widen when startled
+    // Eyes widen when startled; half-close contentedly while licking, and squint slyly after
+    const eyeOpen = (1 + startle * 0.15) * (1 - licking * 0.4 - sly * 0.25);
+    eyes.forEach((eye) => (eye.scale.y = squash * eyeOpen));
 
     // Happy bounce: two hops (the second one smaller) with a little wiggle
     const bounceT = (time - bounceStart) / BOUNCE_TIME;
@@ -546,9 +634,12 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
     const hop = bouncing ? Math.abs(Math.sin(bounceT * Math.PI * 2)) * (1 - bounceT * 0.5) : 0; // 0 = down, 1 = top
     const cheer = bouncing ? Math.sin(bounceT * Math.PI) : 0; // rises then falls over the bounce
     root.position.y = hop * 0.35 + jump * 0.3; // bounce and surprise jump add together
-    root.rotation.z = bouncing ? Math.sin(bounceT * Math.PI * 4) * 0.08 : 0;
+    // Wiggles when bouncing; leans a little toward the paw when grooming
+    root.rotation.z = (bouncing ? Math.sin(bounceT * Math.PI * 4) * 0.08 : 0) - groomSide * 0.05 * reach;
     root.rotation.x = -startle * 0.15; // leans back in shock
-    const earPerk = cheer * 0.2 + startle * 0.35; // ears stand up (way up when startled)
+    // Ears stand up (way up when startled, a little when he notices you),
+    // and relax outward while he's busy licking
+    const earPerk = cheer * 0.2 + startle * 0.35 + notice * 0.15 - licking * 0.1;
 
     // Legs: gentle floaty paddle (left and right take turns); during a
     // bounce they tuck up and spread a little at the top of each hop.
@@ -564,7 +655,18 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
     // and fling out when startled
     shoulders.forEach((shoulder) => {
       const side = shoulder.userData.side;
-      shoulder.rotation.z = side * (Math.sin(time * 1.8 + side) * 0.06 + cheer * 0.7 + startle * 0.5);
+      // (all three angles are set every frame, so nothing from the grooming turn is left over)
+      shoulder.rotation.set(0, 0, side * (Math.sin(time * 1.8 + side) * 0.06 + cheer * 0.7 + startle * 0.5));
+
+      // Grooming paw: slide the shoulder up under his chin and turn the
+      // arm so the paw points at his mouth. "r" goes 0 → 1 → 0.
+      const r = side === groomSide ? reach : 0;
+      shoulder.position.lerpVectors(shoulder.userData.restPos, shoulder.userData.groomPos, r);
+      shoulder.position.y += lick * 0.025 * r; // paw rubs up a little with each lick
+      if (r > 0) {
+        stepTurn.slerpQuaternions(noTurn, groomTurn, r); // part of the way, by r
+        shoulder.quaternion.premultiply(stepTurn);
+      }
     });
 
     // Belly gently "breathes"
@@ -596,5 +698,5 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
 
   update(0);
 
-  return { group: root, update, bounce, surprised };
+  return { group: root, update, bounce, surprised, groom };
 }
