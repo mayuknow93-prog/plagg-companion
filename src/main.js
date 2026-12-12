@@ -45,6 +45,7 @@ startWebcam();
 const handDot = document.querySelector('#hand-dot');
 let handTracker = null;
 let handWasVisible = false;
+let palmWasOpen = false;
 
 createHandTracker(video)
   .then((tracker) => {
@@ -79,6 +80,18 @@ function updateHand() {
   if (hand.visible !== handWasVisible) {
     handWasVisible = hand.visible;
     status.textContent = hand.visible ? 'HAND DETECTED 👀' : 'SHOW ME YOUR HAND ✋';
+  }
+
+  // Open palm just appeared → one happy bounce. Holding it open does
+  // nothing more; the hand must change pose (or leave) to trigger again.
+  if (hand.openPalm !== palmWasOpen) {
+    palmWasOpen = hand.openPalm;
+    if (hand.openPalm) {
+      plagg.bounce();
+      status.textContent = 'OPEN PALM! 🖐️';
+    } else if (hand.visible) {
+      status.textContent = 'HAND DETECTED 👀';
+    }
   }
 
   handDot.style.opacity = hand.visible ? 1 : 0;

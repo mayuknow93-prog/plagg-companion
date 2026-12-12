@@ -10,6 +10,31 @@ const MODEL_PATH =
 // (stops "hand lost / hand found" flickering).
 const LOST_GRACE_MS = 250;
 
+// A pose must be seen this many webcam frames in a row before we believe
+// it (about 0.2 s). Stops half-open hands from triggering by accident.
+const GESTURE_FRAMES = 6;
+
+// Flat (2D) distance between two hand points
+function dist(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+// True if all five fingers are stretched out in this single frame.
+// Point numbers: 0 = wrist, 4/8/12/16/20 = fingertips (thumb → pinky).
+function isOpenPalm(p) {
+  const wrist = p[0];
+  // For each finger: [tip, middle joint]. A straight finger's tip is
+  // clearly farther from the wrist than its middle joint; a curled one isn't.
+  const fingers = [[8, 6], [12, 10], [16, 14], [20, 18]];
+  const fingersOut = fingers.every(
+    ([tip, joint]) => dist(wrist, p[tip]) > dist(wrist, p[joint]) * 1.15
+  );
+  // Thumb: when stretched out, its tip is far from the pinky side of the
+  // palm (point 17). When tucked in, it folds back toward it.
+  const thumbOut = dist(p[4], p[17]) > dist(p[2], p[17]) * 1.1;
+  return fingersOut && thumbOut;
+}
+
 export async function createHandTracker(video) {
   const vision = await FilesetResolver.forVisionTasks(WASM_PATH);
   const landmarker = await HandLandmarker.createFromOptions(vision, {
@@ -20,9 +45,12 @@ export async function createHandTracker(video) {
 
   // What the rest of the app reads. x and y go from 0 to 1:
   // x = 0 is the left of the screen, y = 0 is the top.
-  const hand = { visible: false, x: 0.5, y: 0.5, landmarks: null };
+  // openPalm becomes true only after the open hand has been steady a moment.
+  const hand = { visible: false, x: 0.5, y: 0.5, landmarks: null, openPalm: false };
   let lastVideoTime = -1;
   let lastSeen = -Infinity;
+  let openStreak = 0; // frames in a row the palm looked open
+  let closedStreak = 0; // frames in a row it didn't
 
   function update() {
     // Only run detection when the webcam has a new frame
@@ -39,9 +67,25 @@ export async function createHandTracker(video) {
       hand.y = palm.y;
       hand.landmarks = points;
       lastSeen = now;
+
+      // Count steady frames both ways, so one wobbly frame can't flip it
+      if (isOpenPalm(points)) {
+        openStreak++;
+        closedStreak = 0;
+      } else {
+        closedStreak++;
+        openStreak = 0;
+      }
+      if (openStreak >= GESTURE_FRAMES) hand.openPalm = true;
+      if (closedStreak >= GESTURE_FRAMES) hand.openPalm = false;
     }
     hand.visible = now - lastSeen < LOST_GRACE_MS;
-    if (!hand.visible) hand.landmarks = null;
+    if (!hand.visible) {
+      hand.landmarks = null;
+      hand.openPalm = false;
+      openStreak = 0;
+      closedStreak = 0;
+    }
     return hand;
   }
 

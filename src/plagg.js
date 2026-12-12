@@ -388,21 +388,38 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
   torso.scale.set(1, 1, 0.9);
   body.add(torso);
 
+  // Arms and legs hang from invisible joints (shoulder / hip) so they can
+  // swing from the top like real limbs. At rest they sit exactly where
+  // they always did: each part's position is just measured from its joint.
+  const shoulders = [];
+  const hips = [];
   for (const side of [-1, 1]) {
+    const shoulder = new THREE.Group();
+    shoulder.position.set(side * 0.11, -0.6, 0.04);
+    shoulder.userData.side = side;
+    body.add(shoulder);
+    shoulders.push(shoulder);
+
     const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.12, 6, 12), fur);
-    arm.position.set(side * 0.15, -0.64, 0.07);
+    arm.position.set(side * 0.15, -0.64, 0.07).sub(shoulder.position);
     arm.rotation.set(-0.7, 0, side * 0.8);
-    body.add(arm);
+    shoulder.add(arm);
+
+    const hip = new THREE.Group();
+    hip.position.set(side * 0.09, -0.76, 0.07);
+    hip.userData.side = side;
+    body.add(hip);
+    hips.push(hip);
 
     const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.12, 6, 12), fur);
-    leg.position.set(side * 0.08, -0.86, 0.04);
+    leg.position.set(side * 0.08, -0.86, 0.04).sub(hip.position);
     leg.rotation.set(0.35, 0, side * -0.15);
-    body.add(leg);
+    hip.add(leg);
 
     const foot = new THREE.Mesh(new THREE.SphereGeometry(0.06, 14, 10), fur);
     foot.scale.set(1, 0.7, 1.4);
-    foot.position.set(side * 0.095, -0.95, 0.1);
-    body.add(foot);
+    foot.position.set(side * 0.095, -0.95, 0.1).sub(hip.position);
+    hip.add(foot);
   }
 
   // Long thin tail with a curl at the end (rebuilt every frame to swish)
@@ -460,6 +477,14 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
   let nextTilt = 6;
   let tiltSide = 1;
 
+  // Happy bounce, started from outside by calling bounce()
+  const BOUNCE_TIME = 0.9; // seconds
+  let bounceStart = -10;
+
+  function bounce() {
+    bounceStart = lastTime; // start now (lastTime = the latest frame's time)
+  }
+
   function update(time) {
     const dt = Math.min(time - lastTime, 0.1); // seconds since last frame
     lastTime = time;
@@ -496,6 +521,34 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
     const squash = blinkT >= 0 && blinkT <= 1 ? 1 - Math.sin(blinkT * Math.PI) * 0.92 : 1;
     eyes.forEach((eye) => (eye.scale.y = squash));
 
+    // Happy bounce: two hops (the second one smaller) with a little wiggle
+    const bounceT = (time - bounceStart) / BOUNCE_TIME;
+    const bouncing = bounceT >= 0 && bounceT <= 1;
+    const hop = bouncing ? Math.abs(Math.sin(bounceT * Math.PI * 2)) * (1 - bounceT * 0.5) : 0; // 0 = down, 1 = top
+    const cheer = bouncing ? Math.sin(bounceT * Math.PI) : 0; // rises then falls over the bounce
+    root.position.y = hop * 0.35;
+    root.rotation.z = bouncing ? Math.sin(bounceT * Math.PI * 4) * 0.08 : 0;
+    const earPerk = cheer * 0.2; // ears stand up a bit
+
+    // Legs: gentle floaty paddle (left and right take turns); during a
+    // bounce they tuck up and spread a little at the top of each hop
+    hips.forEach((hip) => {
+      const side = hip.userData.side;
+      const paddle = Math.sin(time * 2.4 + (side > 0 ? Math.PI : 0)) * 0.12;
+      hip.rotation.x = paddle - hop * 0.6;
+      hip.rotation.z = side * hop * 0.2;
+    });
+
+    // Arms: a small sway, and they lift up in a cheer during the bounce
+    shoulders.forEach((shoulder) => {
+      const side = shoulder.userData.side;
+      shoulder.rotation.z = side * (Math.sin(time * 1.8 + side) * 0.06 + cheer * 0.7);
+    });
+
+    // Belly gently "breathes"
+    const breath = Math.sin(time * 2) * 0.02;
+    torso.scale.set(1 + breath, 1 - breath * 0.5, 0.9 * (1 + breath));
+
     // Ear twitch
     if (time > nextTwitch + 0.3) {
       nextTwitch = time + 3 + Math.random() * 4;
@@ -505,7 +558,8 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
     ears.forEach((ear, i) => {
       const amount =
         i === twitchEar && twitchT >= 0 && twitchT <= 1 ? Math.sin(twitchT * Math.PI * 2) * 0.15 : 0;
-      ear.rotation.z = ear.userData.baseRotationZ + amount;
+      const perk = -Math.sign(ear.userData.baseRotationZ) * earPerk; // turn toward upright
+      ear.rotation.z = ear.userData.baseRotationZ + amount + perk;
     });
 
     // Whiskers and antenna sway
@@ -520,5 +574,5 @@ const glowTexture = canvasTexture(256, 128, (ctx, w, h) => {
 
   update(0);
 
-  return { group: root, update };
+  return { group: root, update, bounce };
 }
